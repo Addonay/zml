@@ -1,12 +1,74 @@
+//! Layout Engine
+//!
+//! This module implements a lightweight layout engine that computes frames (positions
+//! and sizes) for runtime documents. It supports basic CSS-like layout modes including
+//! block, flex, and text layout with style inheritance and padding/gap calculations.
+//!
+//! ## Layout Model
+//! The layout engine follows a simplified CSS box model:
+//! - **Content Area**: Where child elements are laid out
+//! - **Padding**: Space around content (respects padding-* properties)
+//! - **Frame**: Final position and size including padding
+//! - **Gap**: Space between flex children (flex-gap property)
+//!
+//! ## Supported Layout Modes
+//! - **Block**: Vertical stacking of children (default for most elements)
+//! - **Flex**: Flexible layout with row/column directions
+//! - **Text**: Horizontal inline layout (for span elements)
+//! 
+//! Layout mode is determined by:
+//! 1. Explicit `display` property in style
+//! 2. Element name defaults (span→text, button→block, others→block)
+//!
+//! ## Layout Process
+//! 1. **Style Inheritance**: Merge parent styles with element styles
+//! 2. **Size Resolution**: Compute width/height from style or content
+//! 3. **Child Layout**: Recursively layout children based on display mode
+//! 4. **Frame Calculation**: Compute final frame including padding
+//! 5. **Positioning**: Set absolute positions within parent
+//!
+//! ## Size Resolution
+//! - **Width**: `auto`/`full` → available width, `px` → fixed, `percent` → percentage
+//! - **Height**: `auto` → content height, `px` → fixed, defaults to 16px for empty elements
+//! - **Content**: Calculated from children or estimated for text
+//!
+//! ## Text Layout
+//! Text nodes use simple estimation:
+//! - Width: character count × font-size × 0.6 (clamped to available)
+//! - Height: font-size × 1.4 (line height)
+//! - No text wrapping or advanced typography
+//!
+//! ## Limitations
+//! - No text wrapping or overflow handling
+//! - No absolute/relative positioning
+//! - No complex flex properties (grow, shrink, basis)
+//! - No margin collapsing or box-sizing modes
+//! - No viewport units (vh, vw) or calc() expressions
+//!
+//! ## TODOs and Future Enhancements
+//! - Add text wrapping and overflow handling
+//! - Consider adding more flex properties (align, justify, wrap)
+//! - Add support for margins and box-sizing
+//! - Consider adding absolute/relative positioning
+//! - Add support for viewport units and calc() expressions
+//! - Consider adding layout caching and incremental updates
+
 const std = @import("std");
 const generated = @import("generated.zig");
 const runtime = @import("runtime.zig");
 
+/// 2D size structure
+/// 
+/// Represents width and height dimensions.
 pub const Size = struct {
     width: f32,
     height: f32,
 };
 
+/// 2D rectangle frame
+/// 
+/// Represents position (x, y) and size (width, height) for layout elements.
+/// All coordinates are absolute within the parent container.
 pub const Rect = struct {
     x: f32,
     y: f32,
@@ -14,6 +76,10 @@ pub const Rect = struct {
     height: f32,
 };
 
+/// Layout element with computed frame
+/// 
+/// Represents an element after layout calculation with its final frame,
+/// resolved style, and laid-out children.
 pub const LayoutElement = struct {
     name: []const u8,
     frame: Rect,
@@ -21,16 +87,25 @@ pub const LayoutElement = struct {
     children: []LayoutNode,
 };
 
+/// Layout text node with computed frame
+/// 
+/// Represents a text node after layout calculation with its final frame
+/// and inherited style. Text nodes don't have children.
 pub const LayoutText = struct {
     content: []const u8,
     frame: Rect,
     style: generated.GeneratedStyle,
 };
 
+/// Layout node union (element or text)
+/// 
+/// Represents either an element or text node in the layout tree.
+/// This mirrors the runtime node structure but with computed frames.
 pub const LayoutNode = union(enum) {
     element: LayoutElement,
     text: LayoutText,
 
+    /// Recursively free allocated memory for the node
     pub fn deinit(self: *LayoutNode, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .element => |*element| {
@@ -43,6 +118,7 @@ pub const LayoutNode = union(enum) {
         }
     }
 
+    /// Get the frame for this node
     pub fn frame(self: LayoutNode) Rect {
         return switch (self) {
             .element => |element| element.frame,
@@ -51,10 +127,15 @@ pub const LayoutNode = union(enum) {
     }
 };
 
+/// Layout document with viewport and computed nodes
+/// 
+/// Represents the complete layout result with viewport dimensions
+/// and all nodes with their computed frames.
 pub const LayoutDocument = struct {
     viewport: Size,
     nodes: []LayoutNode,
 
+    /// Recursively free allocated memory for the document
     pub fn deinit(self: *LayoutDocument, allocator: std.mem.Allocator) void {
         for (self.nodes) |*node| {
             node.deinit(allocator);
@@ -64,10 +145,32 @@ pub const LayoutDocument = struct {
     }
 };
 
+/// Layout context for allocation and state
+/// 
+/// Contains the allocator and any layout state needed during
+/// the layout calculation process.
 const LayoutContext = struct {
     allocator: std.mem.Allocator,
 };
 
+/// Compute layout for a complete runtime document
+/// 
+/// This is the main entry point for layout calculation. It takes a runtime
+/// document and viewport size, then computes frames for all elements.
+/// 
+/// # Parameters
+/// - allocator: Memory allocator for layout structures
+/// - document: Runtime document to layout
+/// - viewport: Available space for layout
+/// 
+/// # Returns
+/// Complete layout document with computed frames
+/// 
+/// # Process
+/// 1. Create layout context
+/// 2. Layout top-level nodes vertically
+/// 3. Recursively layout children
+/// 4. Return computed layout
 pub fn computeDocumentLayout(
     allocator: std.mem.Allocator,
     document: runtime.RuntimeDocument,
@@ -83,6 +186,7 @@ pub fn computeDocumentLayout(
         allocator.free(nodes);
     }
 
+    // Layout top-level nodes vertically (stacked)
     var cursor_y: f32 = 0;
     for (document.nodes, 0..) |node, index| {
         nodes[index] = try layoutNode(&context, node, .{}, viewport.width, 0, cursor_y);

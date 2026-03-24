@@ -1,9 +1,73 @@
+//! Tailwind-style Utility Class Resolver
+//!
+//! This module implements a comprehensive Tailwind CSS-inspired utility class system
+//! for ZML components. It converts CSS class names into resolved style properties
+//! that can be applied to elements during compilation.
+//!
+//! ## Supported Utility Categories
+//! - **Layout**: `block`, `flex`, `flex-row`, `flex-col`, `flex-1`
+//! - **Sizing**: `w-*`, `h-*`, `w-full`, `h-full`, `w-auto`, `h-auto`
+//! - **Spacing**: `p-*`, `px-*`, `py-*`, `pt-*`, `pr-*`, `pb-*`, `pl-*`, `gap-*`
+//! - **Typography**: `text-*`, `font-*` (weights and sizes)
+//! - **Colors**: `bg-*`, `text-*`, `border-*` (Tailwind color palette)
+//! - **Borders**: `border`, `rounded-*`, `border-*`
+//!
+//! ## Value Resolution
+//! - **Named values**: `sm`, `md`, `lg`, `xl`, etc. map to predefined sizes
+//! - **Numeric values**: `4`, `8`, `16` map to pixel values (4px base unit)
+//! - **Arbitrary values**: `[320]`, `[1.5rem]` for custom values
+//! - **Fractions**: `1/2`, `3/4` for percentage values
+//! - **Colors**: `zinc-900`, `indigo-600`, or hex `[#ff0000]`
+//!
+//! ## Implementation Strategy
+//! - Single-pass resolution with early returns for performance
+//! - Prefix-based dispatch for different utility categories
+//! - Helper functions for specific value types (colors, spacing, etc.)
+//! - Returns optional GeneratedStyle (null if utility not recognized)
+//!
+//! ## Performance Considerations
+//! - Uses string equality checks for common utilities (fast path)
+//! - Prefix checks for variable utilities (bg-*, text-*, etc.)
+//! - No heap allocations during resolution
+//! - Compile-time friendly design
+//!
+//! ## TODOs and Future Enhancements
+//! - Add responsive variants (sm:, md:, lg:, xl:)
+//! - Add state variants (hover:, focus:, active:)
+//! - Add dark mode support (dark:)
+//! - Consider adding custom utility registration system
+//! - Add support for CSS custom properties via arbitrary values
+//! - Consider adding utility composition and variants
+//! - Add support for more Tailwind utilities (grid, transform, etc.)
+
 const std = @import("std");
 const generated = @import("../generated.zig");
 
+/// Resolve a single utility class token to a GeneratedStyle
+/// 
+/// This is the main entry point for utility class resolution. It takes a single
+/// class name (without the dot prefix) and returns the corresponding style properties.
+/// 
+/// # Parameters
+/// - token: The utility class name (e.g., "bg-zinc-900", "px-4", "text-lg")
+/// 
+/// # Returns
+/// - GeneratedStyle with resolved properties if token is recognized
+/// - null if token is not a supported utility class
+/// 
+/// # Examples
+/// - `resolveClassToken("bg-zinc-900")` → `{ .background_color = 0x18181bff }`
+/// - `resolveClassToken("px-4")` → `{ .padding_left = 16, .padding_right = 16 }`
+/// - `resolveClassToken("text-lg")` → `{ .font_size = 18 }`
+/// 
+/// # Notes
+/// - Only sets the properties relevant to the utility class
+/// - Multiple utilities should be merged by the caller
+/// - Returns a fresh GeneratedStyle struct (not a reference)
 pub fn resolveClassToken(token: []const u8) ?generated.GeneratedStyle {
     var style = generated.GeneratedStyle{};
 
+    // Layout utilities - display and flexbox
     if (std.mem.eql(u8, token, "block")) {
         style.display = .block;
         return style;
@@ -27,6 +91,8 @@ pub fn resolveClassToken(token: []const u8) ?generated.GeneratedStyle {
         style.flex_direction = .column;
         return style;
     }
+
+    // Sizing utilities
     if (std.mem.eql(u8, token, "w-full")) {
         style.width = .full;
         return style;
@@ -35,10 +101,14 @@ pub fn resolveClassToken(token: []const u8) ?generated.GeneratedStyle {
         style.height = .full;
         return style;
     }
+
+    // Border utilities
     if (std.mem.eql(u8, token, "border")) {
         style.border_width = 1;
         return style;
     }
+
+    // Border radius utilities
     if (std.mem.eql(u8, token, "rounded")) {
         style.border_radius = 4;
         return style;
@@ -67,6 +137,9 @@ pub fn resolveClassToken(token: []const u8) ?generated.GeneratedStyle {
         style.border_radius = 9999;
         return style;
     }
+
+    // Font weight utilities
+    // Note: Some lighter weights map to normal due to runtime limitations
     if (std.mem.eql(u8, token, "font-thin")) {
         style.font_weight = .normal;
         return style;
@@ -104,12 +177,16 @@ pub fn resolveClassToken(token: []const u8) ?generated.GeneratedStyle {
         return style;
     }
 
+    // Variable utilities with prefixes
+    // Background colors: bg-*
     if (std.mem.startsWith(u8, token, "bg-")) {
         if (resolveColorToken(token[3..])) |color| {
             style.background_color = color;
             return style;
         }
     }
+
+    // Text utilities: text-* (colors and sizes)
     if (std.mem.startsWith(u8, token, "text-")) {
         const suffix = token[5..];
         if (resolveFontSizeToken(suffix)) |font_size| {
@@ -121,18 +198,24 @@ pub fn resolveClassToken(token: []const u8) ?generated.GeneratedStyle {
             return style;
         }
     }
+
+    // Border colors: border-*
     if (std.mem.startsWith(u8, token, "border-")) {
         if (resolveColorToken(token[7..])) |color| {
             style.border_color = color;
             return style;
         }
     }
+
+    // Gap utilities: gap-*
     if (std.mem.startsWith(u8, token, "gap-")) {
         if (resolveSpacingToken(token[4..])) |value| {
             style.gap = value;
             return style;
         }
     }
+
+    // Padding utilities: p-*, px-*, py-*, pt-*, pr-*, pb-*, pl-*
     if (std.mem.startsWith(u8, token, "p-")) {
         if (resolveSpacingToken(token[2..])) |value| {
             setPaddingAll(&style, value);
@@ -177,6 +260,8 @@ pub fn resolveClassToken(token: []const u8) ?generated.GeneratedStyle {
             return style;
         }
     }
+
+    // Width and height utilities: w-*, h-*
     if (std.mem.startsWith(u8, token, "w-")) {
         if (resolveLengthToken(token[2..])) |value| {
             style.width = value;

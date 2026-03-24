@@ -1,3 +1,47 @@
+//! ZML/ZSS Compiler Pipeline
+//!
+//! This module implements the core compilation pipeline that connects parsing, style resolution,
+//! component imports, and code generation. It provides multiple compilation modes for different
+//! use cases: code generation, runtime document building, and headless preview generation.
+//!
+//! ## Compilation Pipeline
+//! 1. Parse ZML source into AST (with optional inline styles)
+//! 2. Parse external ZSS stylesheet (if provided)
+//! 3. Merge inline and external styles
+//! 4. Resolve component imports (path-based compilation only)
+//! 5. Generate output based on compilation mode:
+//!    - Code generation: Emit Zig source code
+//!    - Runtime: Build runtime document for rendering
+//!    - Preview: Generate headless preview with layout and rendering
+//!
+//! ## Compilation Modes
+//! - **Source-based**: Works with in-memory source strings (used by tests and CLI emit-zig)
+//! - **Path-based**: Loads from filesystem with import resolution (used by CLI build/preview)
+//! 
+//! ## Import Resolution
+//! - Recursive component import loading with cyclic detection
+//! - Inline style merging from imported components
+//! - Component expansion at compile time
+//! - Filesystem-based path resolution
+//!
+//! ## Error Handling
+//! - Detailed diagnostics for parsing and compilation errors
+//! - Proper cleanup of allocated resources on failure
+//! - Distinct error types for different failure modes
+//!
+//! ## Memory Management
+//! - Explicit cleanup with deinit methods
+//! - Proper error handling with errdefer
+//! - Source buffer tracking for path-based compilation
+//!
+//! ## TODOs and Future Enhancements
+//! - Add support for hot reloading and incremental compilation
+//! - Consider adding compilation cache for better performance
+//! - Add support for conditional compilation and feature flags
+//! - Consider adding plugin system for custom compilation steps
+//! - Add support for external component libraries and package management
+//! - Consider adding optimization passes for generated code
+
 const std = @import("std");
 const Io = std.Io;
 const ast = @import("ast.zig");
@@ -10,12 +54,20 @@ const render = @import("render.zig");
 const runtime = @import("runtime.zig");
 const zss = @import("parser/zss.zig");
 
+/// Compilation error types
+/// - ZmlParseFailed: ZML syntax errors or validation failures
+/// - ZssParseFailed: ZSS syntax errors or validation failures  
+/// - ImportResolveFailed: Component import resolution failures
+/// - OutOfMemory: Memory allocation failures
 pub const CompileError = error{ ZmlParseFailed, ZssParseFailed, ImportResolveFailed, OutOfMemory };
 
+/// Container for parsed ZML and ZSS sources
+/// Used by source-based compilation functions that work with in-memory strings
 const ParsedSources = struct {
     document: ast.Document,
     stylesheet: ?ast.StyleSheet,
 
+    /// Clean up allocated memory for parsed sources
     fn deinit(self: *ParsedSources, allocator: std.mem.Allocator) void {
         self.document.deinit(allocator);
         if (self.stylesheet) |*sheet| sheet.deinit(allocator);
@@ -23,14 +75,18 @@ const ParsedSources = struct {
     }
 };
 
+/// Container for parsed sources with file system buffer tracking
+/// Used by path-based compilation to track and clean up file buffers
 const ResolvedPathSources = struct {
     document: ast.Document,
     stylesheet: ?ast.StyleSheet,
     source_buffers: [][]u8,
 
+    /// Clean up allocated memory including file buffers
     fn deinit(self: *ResolvedPathSources, allocator: std.mem.Allocator) void {
         self.document.deinit(allocator);
         if (self.stylesheet) |*sheet| sheet.deinit(allocator);
+        // Clean up all file buffers that were allocated during import resolution
         for (self.source_buffers) |buffer| {
             allocator.free(buffer);
         }
@@ -39,11 +95,36 @@ const ResolvedPathSources = struct {
     }
 };
 
+/// Container for a resolved component import
+/// Used during import resolution to track component aliases and their parsed documents
 const ResolvedImport = struct {
     alias: []const u8,
     document: ast.Document,
 };
 
+/// Generate Zig source code from ZML and ZSS sources (source-based compilation)
+/// 
+/// This function provides the simplest compilation path: parsing ZML/ZSS strings
+/// and emitting Zig code. It does NOT handle component imports - use the path-based
+/// functions for import resolution.
+/// 
+/// # Parameters
+/// - allocator: Memory allocator for all compilation artifacts
+/// - zml_source: Raw ZML source code (may contain inline script/style blocks)
+/// - zss_source: Optional external ZSS stylesheet (null if none)
+/// - zml_diagnostic: Output for ZML parsing errors
+/// - zss_diagnostic: Output for ZSS parsing errors
+/// 
+/// # Returns
+/// - Generated Zig source code as allocated string
+/// 
+/// # Usage
+/// Used by CLI `emit-zig` command and test cases
+/// 
+/// # Limitations
+/// - Does not resolve component imports
+/// - Works only with in-memory source strings
+/// - No filesystem access
 pub fn emitFromSources(
     allocator: std.mem.Allocator,
     zml_source: []const u8,
@@ -63,6 +144,27 @@ pub fn emitFromSources(
     };
 }
 
+/// Build a runtime document from ZML and ZSS sources (source-based compilation)
+/// 
+/// Creates a runtime-ready document structure that can be used for rendering
+/// and layout calculations. This is the foundation for preview generation.
+/// 
+/// # Parameters
+/// - allocator: Memory allocator for runtime structures
+/// - zml_source: Raw ZML source code
+/// - zss_source: Optional external ZSS stylesheet
+/// - zml_diagnostic: Output for ZML parsing errors
+/// - zss_diagnostic: Output for ZSS parsing errors
+/// 
+/// # Returns
+/// - Runtime document ready for layout and rendering
+/// 
+/// # Usage
+/// Used by preview generation and runtime testing
+/// 
+/// # Limitations
+/// - Does not resolve component imports
+/// - Works only with in-memory source strings
 pub fn buildRuntimeDocumentFromSources(
     allocator: std.mem.Allocator,
     zml_source: []const u8,
@@ -82,6 +184,29 @@ pub fn buildRuntimeDocumentFromSources(
     };
 }
 
+/// Generate a headless preview from ZML and ZSS sources (source-based compilation)
+/// 
+/// Creates a complete preview including layout calculation and rendering output.
+/// This is the most comprehensive compilation mode that produces a visual representation.
+/// 
+/// # Parameters
+/// - allocator: Memory allocator for all preview artifacts
+/// - zml_source: Raw ZML source code
+/// - zss_source: Optional external ZSS stylesheet
+/// - viewport: Size constraints for layout calculation
+/// - zml_diagnostic: Output for ZML parsing errors
+/// - zss_diagnostic: Output for ZSS parsing errors
+/// 
+/// # Returns
+/// - Formatted preview output as allocated string
+/// 
+/// # Usage
+/// Used by CLI `preview` command for headless rendering
+/// 
+/// # Limitations
+/// - Does not resolve component imports
+/// - Works only with in-memory source strings
+/// - Preview format is currently text-based (could be extended to other formats)
 pub fn buildHeadlessPreviewFromSources(
     allocator: std.mem.Allocator,
     zml_source: []const u8,

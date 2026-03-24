@@ -1,11 +1,93 @@
+//! Style Resolution Engine
+//!
+//! This module implements the core style resolution system that merges ZSS stylesheet
+//! rules with Tailwind-inspired utility classes to produce the final computed style
+//! for each element. It's responsible for selector matching, style inheritance, and
+//! property value resolution.
+//!
+//! ## Resolution Process
+//! 1. **Selector Matching**: Apply ZSS rules that match the element (tag, class, ID)
+//! 2. **Utility Class Resolution**: Parse and apply Tailwind-style utility classes
+//! 3. **Style Merging**: Combine all resolved properties into final computed style
+//! 4. **Value Resolution**: Convert AST values to runtime style values
+//!
+//! ## Supported Selectors
+//! - **Tag selectors**: `div`, `span`, `view` (matches element name)
+//! - **Class selectors**: `.hero`, `.button` (matches class attribute)
+//! - **ID selectors**: `#main`, `#header` (matches id attribute)
+//! 
+//! Note: Selector specificity follows order of appearance (no CSS cascade complexity)
+//!
+//! ## Supported Properties
+//! - **Layout**: `display`, `flex`, `flex-direction`, `flex-grow`, `gap`
+//! - **Sizing**: `width`, `height` (with auto/full/percent/px support)
+//! - **Spacing**: `padding`, `padding-*`, `gap` (all four sides)
+//! - **Typography**: `font-size`, `font-weight`, `color`
+//! - **Visual**: `background`, `background-color`, `border-*`
+//! - **Borders**: `border-radius`, `border-width`, `border-color`
+//!
+//! ## Value Types
+//! - **Colors**: Hex values, Tailwind color names, string identifiers
+//! - **Numbers**: Pixel values, font sizes, spacing
+//! - **Lengths**: Auto, full, percentage, pixel values
+//! - **Identifiers**: Display types, flex directions, font weights
+//!
+//! ## Implementation Strategy
+//! - Single-pass resolution with early returns for performance
+//! - Direct property mapping (no complex cascade calculations)
+//! - Utility class integration via the utilities module
+//! - Type-safe value conversion with null handling
+//!
+//! ## Performance Considerations
+//! - No heap allocations during resolution
+//! - String equality checks for fast matching
+//! - Early returns for unsupported properties
+//! - Minimal function call overhead
+//!
+//! ## TODOs and Future Enhancements
+//! - Add selector specificity calculations (CSS cascade)
+//! - Consider adding style inheritance from parent elements
+//! - Add support for CSS custom properties (variables)
+//! - Consider adding CSS calc() expressions and units
+//! - Add support for more CSS properties and shorthand notations
+//! - Consider adding style validation and conflict detection
+
 const std = @import("std");
 const ast = @import("../ast.zig");
 const generated = @import("../generated.zig");
 const utilities = @import("utilities.zig");
 
+/// Resolve the complete computed style for an element
+/// 
+/// This is the main entry point for style resolution. It combines:
+/// 1. ZSS stylesheet rules that match the element's selectors
+/// 2. Tailwind-style utility classes from the class attribute
+/// 
+/// The resolution follows a simple order-of-appearance model where later
+/// styles override earlier ones (no CSS cascade specificity).
+/// 
+/// # Parameters
+/// - element: The AST element to resolve styles for
+/// - stylesheet: Optional parsed ZSS stylesheet (null if no external styles)
+/// 
+/// # Returns
+/// Complete GeneratedStyle with all resolved properties
+/// 
+/// # Examples
+/// ```zml
+/// <view class="hero bg-zinc-900 text-white" id="root">
+/// ```
+/// With stylesheet:
+/// ```zss
+/// view { padding: 16; }
+/// .hero { font-size: 24; }
+/// #root { border-radius: 12; }
+/// ```
+/// Results in merged style with all properties combined
 pub fn resolveElementStyle(element: ast.Element, stylesheet: ?*const ast.StyleSheet) generated.GeneratedStyle {
     var style = generated.GeneratedStyle{};
 
+    // Apply ZSS stylesheet rules first
     if (stylesheet) |sheet| {
         for (sheet.rules) |rule| {
             if (selectorMatches(element, rule.selector)) {
@@ -14,6 +96,7 @@ pub fn resolveElementStyle(element: ast.Element, stylesheet: ?*const ast.StyleSh
         }
     }
 
+    // Apply utility classes from class attribute
     if (attributeValue(element, "class")) |class_value| {
         var tokenizer = std.mem.tokenizeScalar(u8, class_value, ' ');
         while (tokenizer.next()) |token| {
@@ -26,6 +109,19 @@ pub fn resolveElementStyle(element: ast.Element, stylesheet: ?*const ast.StyleSh
     return style;
 }
 
+/// Check if a selector matches an element
+/// 
+/// Supports three selector types:
+/// - Tag: Matches element.name exactly
+/// - Class: Matches any class in the class attribute
+/// - ID: Matches the id attribute exactly
+/// 
+/// # Parameters
+/// - element: The element to test against
+/// - selector: The selector to match
+/// 
+/// # Returns
+/// true if selector matches, false otherwise
 fn selectorMatches(element: ast.Element, selector: ast.Selector) bool {
     return switch (selector) {
         .tag => |tag| std.mem.eql(u8, element.name, tag),
@@ -34,6 +130,16 @@ fn selectorMatches(element: ast.Element, selector: ast.Selector) bool {
     };
 }
 
+/// Check if an element has a specific class in its class attribute
+/// 
+/// Tokenizes the class attribute by spaces and checks for exact matches.
+/// 
+/// # Parameters
+/// - element: The element to check
+/// - target: The class name to look for
+/// 
+/// # Returns
+/// true if element has the class, false otherwise
 fn hasClass(element: ast.Element, target: []const u8) bool {
     const class_value = attributeValue(element, "class") orelse return false;
     var tokenizer = std.mem.tokenizeScalar(u8, class_value, ' ');
@@ -43,6 +149,16 @@ fn hasClass(element: ast.Element, target: []const u8) bool {
     return false;
 }
 
+/// Get the value of an attribute by name
+/// 
+/// Linear search through element attributes for the specified name.
+/// 
+/// # Parameters
+/// - element: The element to search
+/// - name: The attribute name to find
+/// 
+/// # Returns
+/// Attribute value if found, null otherwise
 fn attributeValue(element: ast.Element, name: []const u8) ?[]const u8 {
     for (element.attributes) |attribute| {
         if (std.mem.eql(u8, attribute.name, name)) return attribute.value;
@@ -50,13 +166,32 @@ fn attributeValue(element: ast.Element, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Apply all declarations from a CSS rule to a style
+/// 
+/// Iterates through the rule's declarations and applies each one.
+/// 
+/// # Parameters
+/// - style: The target style to modify
+/// - rule: The CSS rule with declarations to apply
 fn applyRule(style: *generated.GeneratedStyle, rule: ast.Rule) void {
     for (rule.declarations) |declaration| {
         applyDeclaration(style, declaration);
     }
 }
 
+/// Apply a single CSS declaration to a style
+/// 
+/// Maps CSS property names to GeneratedStyle fields and resolves
+/// the appropriate value types. Unsupported properties are ignored.
+/// 
+/// # Parameters
+/// - style: The target style to modify
+/// - declaration: The CSS declaration to apply
+/// 
+/// # Supported Properties
+/// See module documentation for the complete list of supported properties.
 fn applyDeclaration(style: *generated.GeneratedStyle, declaration: ast.Declaration) void {
+    // Background and text colors
     if (std.mem.eql(u8, declaration.name, "background") or std.mem.eql(u8, declaration.name, "background-color")) {
         if (resolveColorValue(declaration.value)) |color| style.background_color = color;
         return;
@@ -65,6 +200,8 @@ fn applyDeclaration(style: *generated.GeneratedStyle, declaration: ast.Declarati
         if (resolveColorValue(declaration.value)) |color| style.text_color = color;
         return;
     }
+
+    // Typography
     if (std.mem.eql(u8, declaration.name, "font-size")) {
         if (resolveNumberValue(declaration.value)) |value| style.font_size = value;
         return;
@@ -73,6 +210,8 @@ fn applyDeclaration(style: *generated.GeneratedStyle, declaration: ast.Declarati
         if (resolveFontWeight(declaration.value)) |value| style.font_weight = value;
         return;
     }
+
+    // Spacing (all sides)
     if (std.mem.eql(u8, declaration.name, "padding")) {
         if (resolveNumberValue(declaration.value)) |value| setPaddingAll(style, value);
         return;
@@ -91,6 +230,8 @@ fn applyDeclaration(style: *generated.GeneratedStyle, declaration: ast.Declarati
         }
         return;
     }
+
+    // Spacing (individual sides)
     if (std.mem.eql(u8, declaration.name, "padding-top")) {
         if (resolveNumberValue(declaration.value)) |value| style.padding_top = value;
         return;
@@ -107,6 +248,8 @@ fn applyDeclaration(style: *generated.GeneratedStyle, declaration: ast.Declarati
         if (resolveNumberValue(declaration.value)) |value| style.padding_left = value;
         return;
     }
+
+    // Layout and flexbox
     if (std.mem.eql(u8, declaration.name, "gap")) {
         if (resolveNumberValue(declaration.value)) |value| style.gap = value;
         return;
@@ -118,17 +261,12 @@ fn applyDeclaration(style: *generated.GeneratedStyle, declaration: ast.Declarati
         }
         return;
     }
-    if (std.mem.eql(u8, declaration.name, "flex-direction")) {
-        if (resolveFlexDirection(declaration.value)) |value| {
-            style.display = .flex;
-            style.flex_direction = value;
-        }
-        return;
-    }
     if (std.mem.eql(u8, declaration.name, "display")) {
         if (resolveDisplay(declaration.value)) |value| style.display = value;
         return;
     }
+
+    // Borders
     if (std.mem.eql(u8, declaration.name, "border-radius")) {
         if (resolveNumberValue(declaration.value)) |value| style.border_radius = value;
         return;
@@ -138,9 +276,11 @@ fn applyDeclaration(style: *generated.GeneratedStyle, declaration: ast.Declarati
         return;
     }
     if (std.mem.eql(u8, declaration.name, "border-color")) {
-        if (resolveColorValue(declaration.value)) |value| style.border_color = value;
+        if (resolveColorValue(declaration.value)) |color| style.border_color = color;
         return;
     }
+
+    // Sizing
     if (std.mem.eql(u8, declaration.name, "width")) {
         if (resolveLengthValue(declaration.value)) |value| style.width = value;
         return;

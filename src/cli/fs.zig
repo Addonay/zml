@@ -1,10 +1,78 @@
+//! CLI Filesystem Helpers
+//!
+//! This module provides filesystem utilities for the zzag CLI, including path resolution,
+//! file I/O operations, and artifact management for the build/dist workflow. It implements
+//! the filesystem layer that separates generated code (build/) from distributable artifacts (dist/).
+//!
+//! ## Directory Layout
+//! - `build/`: Generated Zig source code and intermediate compilation artifacts
+//!   - `component.generated.zig`: Compiled Zig code for ZML components
+//! - `dist/`: Distributable artifacts and preview outputs
+//!   - `preview.txt`: Headless preview output
+//!   - `manifest.txt`: Artifact manifest with build metadata
+//!   - `assets/`: Staged static assets (images, fonts, etc.)
+//! - `assets/`: Source directory for static assets (copied to dist/ on build)
+//!
+//! ## Path Resolution Strategy
+//! - Generated code goes to `build/` relative to input file location
+//! - Preview outputs go to `dist/` relative to input file location
+//! - Asset staging preserves directory structure from source to destination
+//! - Stylesheet detection follows conventions: sibling `.zss` or `app.zss`
+//!
+//! ## Features
+//! - Automatic directory creation for output paths
+//! - Asset staging with recursive directory copying
+//! - Manifest generation for build tracking
+//! - Error handling with proper cleanup
+//! - Cross-platform path handling
+//!
+//! ## TODOs and Future Enhancements
+//! - Add support for custom output directories via configuration
+//! - Consider adding file watching for hot reloading
+//! - Add support for asset optimization and transformation
+//! - Consider adding cache invalidation for changed assets
+//! - Add support for different preview output formats (JSON, HTML, etc.)
+//! - Consider adding integrity checksums for generated artifacts
+
 const std = @import("std");
 const Io = std.Io;
 
+/// Read a file into an allocated buffer
+/// 
+/// This is a wrapper around std.Io.Dir.cwd().readFileAlloc that provides
+/// a consistent interface for file reading throughout the CLI.
+/// 
+/// # Parameters
+/// - allocator: Memory allocator for the file buffer
+/// - io: I/O context for filesystem operations
+/// - path: Path to the file to read
+/// 
+/// # Returns
+/// - Allocated buffer containing file contents
+/// 
+/// # Errors
+/// - FileNotFound: File does not exist
+/// - AccessDenied: Permission denied
+/// - OutOfMemory: Allocation failed
 pub fn readFileAlloc(allocator: std.mem.Allocator, io: Io, path: []const u8) ![]u8 {
     return try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
 }
 
+/// Write data to a file, creating directories as needed
+/// 
+/// This function ensures the parent directory exists before writing
+/// the file content. It's used throughout the CLI for writing generated
+/// code, previews, and artifacts.
+/// 
+/// # Parameters
+/// - io: I/O context for filesystem operations
+/// - path: Output file path
+/// - data: Data to write to the file
+/// 
+/// # Features
+/// - Automatic parent directory creation
+/// - Overwrites existing files
+/// - Atomic write operations (platform-dependent)
 pub fn writeFile(io: Io, path: []const u8, data: []const u8) !void {
     if (std.fs.path.dirname(path)) |dir_name| {
         if (dir_name.len > 0 and !std.mem.eql(u8, dir_name, ".")) {
@@ -17,6 +85,17 @@ pub fn writeFile(io: Io, path: []const u8, data: []const u8) !void {
     });
 }
 
+/// Check if a file exists
+/// 
+/// Used for conditional operations and validation throughout the CLI.
+/// 
+/// # Parameters
+/// - io: I/O context for filesystem operations
+/// - path: Path to check
+/// 
+/// # Returns
+/// - true if file exists and is accessible
+/// - false if file does not exist or cannot be accessed
 pub fn fileExists(io: Io, path: []const u8) bool {
     var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => return false,
@@ -26,6 +105,21 @@ pub fn fileExists(io: Io, path: []const u8) bool {
     return true;
 }
 
+/// Generate the default output path for generated Zig code
+/// 
+/// Follows the convention: `build/{component_name}.generated.zig`
+/// The build directory is used for intermediate compilation artifacts.
+/// 
+/// # Examples
+/// - `app.zml` → `build/app.generated.zig`
+/// - `components/Button.zml` → `components/build/Button.generated.zig`
+/// 
+/// # Parameters
+/// - allocator: Memory allocator for path string
+/// - input_path: Path to the input ZML file
+/// 
+/// # Returns
+/// - Allocated string with the output path
 pub fn defaultOutputPath(allocator: std.mem.Allocator, input_path: []const u8) ![]u8 {
     const stem = std.fs.path.stem(input_path);
     if (std.fs.path.dirname(input_path)) |dir_name| {
@@ -36,6 +130,21 @@ pub fn defaultOutputPath(allocator: std.mem.Allocator, input_path: []const u8) !
     return try std.fmt.allocPrint(allocator, "build/{s}.generated.zig", .{stem});
 }
 
+/// Generate the default distribution directory path
+/// 
+/// The dist directory contains artifacts meant for distribution or deployment,
+/// including previews, manifests, and staged assets.
+/// 
+/// # Examples
+/// - `app.zml` → `dist`
+/// - `components/Button.zml` → `components/dist`
+/// 
+/// # Parameters
+/// - allocator: Memory allocator for path string
+/// - input_path: Path to the input ZML file
+/// 
+/// # Returns
+/// - Allocated string with the dist directory path
 pub fn defaultDistDir(allocator: std.mem.Allocator, input_path: []const u8) ![]u8 {
     if (std.fs.path.dirname(input_path)) |dir_name| {
         if (dir_name.len > 0 and !std.mem.eql(u8, dir_name, ".")) {

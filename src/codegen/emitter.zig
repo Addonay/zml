@@ -1,8 +1,105 @@
+//! Zig Code Generation Emitter
+//!
+//! This module implements the core Zig code generation logic that converts parsed
+//! ZML documents into executable Zig source code. It generates structured Zig
+//! code representing the document tree with resolved styles and embedded script/style
+//! content for single-file components.
+//!
+//! ## Generated Code Structure
+//! The emitter produces Zig code with the following structure:
+//! ```zig
+//! const zzag = @import("zzag");
+//!
+//! pub const component_script_zig_source: ?[]const u8 = "...";
+//! pub const component_style_zss_source: ?[]const u8 = "...";
+//!
+//! pub const document: zzag.GeneratedDocument = .{
+//!     .nodes = &.{
+//!         .{ .element = .{
+//!             .name = "view",
+//!             .attributes = &.{ .{ .name = "class", .value = "hero" } },
+//!             .style = .{ .display = .flex, .padding_top = 16, ... },
+//!             .children = &.{ ... },
+//!             .self_closing = false,
+//!         }},
+//!         .{ .text = .{ .content = "Hello" } },
+//!     },
+//! };
+//! ```
+//!
+//! ## Code Generation Process
+//! 1. **Header**: Import zzag module and declare constants
+//! 2. **Script/Style**: Embed component script and style sources
+//! 3. **Document**: Generate document tree with resolved styles
+//! 4. **Nodes**: Recursively generate element and text nodes
+//! 5. **Styles**: Emit resolved style properties with proper formatting
+//! 6. **Attributes**: Generate attribute arrays with escaped strings
+//!
+//! ## Style Resolution
+//! Styles are resolved at generation time by:
+//! - Applying ZSS stylesheet rules based on selectors
+//! - Resolving utility classes from the style resolver
+//! - Merging all styles into final computed style
+//! - Emitting only non-null style properties
+//!
+//! ## String Escaping
+//! All string literals are properly escaped for Zig syntax:
+//! - Backslashes: `\\`
+//! - Quotes: `\"`
+//! - Newlines: `\n`
+//! - Carriage returns: `\r`
+//! - Tabs: `\t`
+//!
+//! ## Formatting Standards
+//! - 4-space indentation for nested structures
+//! - Field ordering: name, attributes, style, children, self_closing
+//! - Style fields: display properties first, then visual, then typography
+//! - Optional fields omitted when null/undefined
+//!
+//! ## Generated Types
+//! The code generates structures compatible with:
+//! - `zzag.GeneratedDocument`: Root document container
+//! - `zzag.GeneratedNode`: Element or text node union
+//! - `zzag.GeneratedElement`: Element with attributes and style
+//! - `zzag.GeneratedStyle`: Resolved style properties
+//! - `zzag.GeneratedLength`: Auto/full/px/percent values
+//!
+//! ## Memory Management
+//! Generated code uses compile-time constants and slices:
+//! - No dynamic allocation in generated code
+//! - All strings are compile-time literals
+//! - Arrays are slices of compile-time data
+//! - Styles use optional fields for missing properties
+//!
+//! ## TODOs and Future Enhancements
+//! - Add source map generation for debugging
+//! - Consider adding pretty-printing options
+//! - Add support for custom code generation templates
+//! - Consider adding optimization passes
+//! - Add support for conditional compilation flags
+//! - Consider adding import generation for component dependencies
+
 const std = @import("std");
 const ast = @import("../ast.zig");
 const generated = @import("../generated.zig");
 const resolver = @import("../style/resolver.zig");
 
+/// Emit Zig source code from a ZML document with resolved styles
+/// 
+/// This is the main entry point for code generation. It converts a parsed
+//! ZML document into executable Zig source code that represents the same
+//! document structure with resolved styles.
+/// 
+/// # Parameters
+//! - allocator: Memory allocator for generated code
+//! - document: Parsed ZML AST document
+//! - stylesheet: Optional ZSS stylesheet for style resolution
+//! 
+/// # Returns
+//! Allocated string containing generated Zig source code
+/// 
+/// # Generated Code
+//! See module documentation for the complete generated code structure
 pub fn emitDocument(
     allocator: std.mem.Allocator,
     document: ast.Document,
@@ -11,13 +108,18 @@ pub fn emitDocument(
     var output: std.ArrayList(u8) = .empty;
     errdefer output.deinit(allocator);
 
+    // Header with zzag import
     try output.appendSlice(allocator, "const zzag = @import(\"zzag\");\n\n");
+    
+    // Component script and style sources for single-file components
     try output.appendSlice(allocator, "pub const component_script_zig_source: ?[]const u8 = ");
     try appendOptionalQuoted(allocator, &output, if (document.script) |script| script.content else null);
     try output.appendSlice(allocator, ";\n");
     try output.appendSlice(allocator, "pub const component_style_zss_source: ?[]const u8 = ");
     try appendOptionalQuoted(allocator, &output, if (document.style) |style| style.content else null);
     try output.appendSlice(allocator, ";\n\n");
+    
+    // Document structure with nodes
     try output.appendSlice(allocator, "pub const document: zzag.GeneratedDocument = .{\n");
     try output.appendSlice(allocator, "    .nodes = &.{\n");
     for (document.nodes) |node| {
@@ -28,6 +130,17 @@ pub fn emitDocument(
     return try output.toOwnedSlice(allocator);
 }
 
+/// Append a node (element or text) to the generated output
+/// 
+/// Recursively generates Zig code for AST nodes with proper indentation
+//! and style resolution. Handles both elements and text nodes.
+/// 
+/// # Parameters
+//! - allocator: Memory allocator for string operations
+//! - output: Output buffer to append to
+//! - node: AST node to generate code for
+//! - indent_level: Indentation level for formatting
+//! - stylesheet: Optional stylesheet for style resolution
 fn appendNode(
     allocator: std.mem.Allocator,
     output: *std.ArrayList(u8),
@@ -43,12 +156,17 @@ fn appendNode(
             try output.appendSlice(allocator, " },\n");
         },
         .element => |element| {
+            // Resolve styles for this element
             const style = resolver.resolveElementStyle(element, stylesheet);
+            
+            // Generate element structure
             try output.appendSlice(allocator, ".{ .element = .{\n");
             try writeIndent(allocator, output, indent_level + 1);
             try output.appendSlice(allocator, ".name = ");
             try appendQuoted(allocator, output, element.name);
             try output.appendSlice(allocator, ",\n");
+            
+            // Generate attributes array
             try writeIndent(allocator, output, indent_level + 1);
             try output.appendSlice(allocator, ".attributes = &.{\n");
             for (element.attributes) |attribute| {
@@ -61,7 +179,11 @@ fn appendNode(
             }
             try writeIndent(allocator, output, indent_level + 1);
             try output.appendSlice(allocator, "},\n");
+            
+            // Generate resolved style
             try appendStyle(allocator, output, style, indent_level + 1);
+            
+            // Generate children recursively
             try writeIndent(allocator, output, indent_level + 1);
             try output.appendSlice(allocator, ".children = &.{\n");
             for (element.children) |child| {
@@ -69,8 +191,12 @@ fn appendNode(
             }
             try writeIndent(allocator, output, indent_level + 1);
             try output.appendSlice(allocator, "},\n");
+            
+            // Self-closing flag
             try writeIndent(allocator, output, indent_level + 1);
             try output.appendSlice(allocator, if (element.self_closing) ".self_closing = true,\n" else ".self_closing = false,\n");
+            
+            // Close element structure
             try writeIndent(allocator, output, indent_level);
             try output.appendSlice(allocator, "} },\n");
         },

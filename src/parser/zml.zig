@@ -1,9 +1,66 @@
+//! ZML (Zig Markup Language) Parser
+//!
+//! This module implements a recursive descent parser for ZML, which is an HTML-like
+//! markup language with Svelte-style top-level blocks for scripts, styles, and imports.
+//! The parser converts raw source text into the AST structures defined in `ast.zig`.
+//!
+//! ## Parsing Strategy
+//! - Recursive descent with manual tokenization for simplicity and performance
+//! - Single-pass parsing with position tracking for error reporting
+//! - Supports HTML-like elements, attributes, text content, and top-level blocks
+//! - Whitespace handling: ignorable text nodes are filtered out automatically
+//!
+//! ## Supported Features
+//! - HTML-like elements: `<div class="container">content</div>`
+//! - Self-closing elements: `<spacer />`
+//! - Attributes with quoted values: `class="hero"`, `id="main"`
+//! - Top-level script blocks: `<script lang="zig">...code...</script>`
+//! - Top-level style blocks: `<style lang="zss">...styles...</style>`
+//! - Component imports: `<import src="./Button.zml" as="Button" />`
+//! - Text content and whitespace handling
+//!
+//! ## Error Handling
+//! - Detailed error messages with source position information
+//! - Proper cleanup of partially parsed structures on failure
+//! - Validation of tag matching, attribute syntax, and block termination
+//!
+//! ## Implementation Notes
+//! - The parser maintains an index into the source string rather than creating tokens
+//! - Memory is allocated using the provided allocator and properly cleaned up
+//! - Top-level blocks must appear before regular markup elements
+//! - Import blocks must be self-closing and require both src and as attributes
+//!
+//! ## TODOs and Future Enhancements
+//! - Add support for comments in ZML markup
+//! - Consider adding support for custom delimiters or template syntax
+//! - Add support for entity decoding (e.g., &lt;, &gt;, &amp;)
+//! - Consider adding position information to AST nodes for better error reporting
+//! - Add support for conditional compilation directives
+//! - Consider adding validation for specific element types and required attributes
+
 const std = @import("std");
 const ast = @import("../ast.zig");
 const diagnostics = @import("../diagnostics.zig");
 
+/// Error types that can occur during parsing
+/// ParseFailed: Syntax errors, validation errors, structural problems
+/// OutOfMemory: Allocation failures (propagated from allocator)
 pub const ParseError = error{ ParseFailed, OutOfMemory };
 
+/// Main entry point for parsing ZML source code
+/// 
+/// # Parameters
+/// - allocator: Memory allocator for AST structures
+/// - source: Raw ZML source code to parse
+/// - diagnostic: Output parameter for error information (null on success)
+/// 
+/// # Returns
+/// - Parsed AST document on success
+/// - ParseFailed on syntax errors with diagnostic information
+/// - OutOfMemory if allocation fails
+/// 
+/// # Notes
+/// The caller is responsible for calling `document.deinit(allocator)` to free memory
 pub fn parse(
     allocator: std.mem.Allocator,
     source: []const u8,
@@ -19,18 +76,39 @@ pub fn parse(
     return parser.parseDocument();
 }
 
+/// Internal parser implementation using recursive descent
+/// 
+/// This struct contains the parsing state and methods for parsing different
+/// parts of ZML syntax. The parser maintains a position index into the source
+/// string and uses manual lookahead for parsing decisions.
 const Parser = struct {
     allocator: std.mem.Allocator,
     source: []const u8,
     index: usize,
     diagnostic: *?diagnostics.Diagnostic,
 
+    /// Parse a complete ZML document with top-level blocks and markup
+    /// 
+    /// This is the main parsing entry point that handles:
+    /// - Top-level import blocks
+    /// - Top-level script blocks (max one)
+    /// - Top-level style blocks (max one)
+    /// - Regular markup elements and text
+    /// 
+    /// # Returns
+    /// Complete AST document with all parsed content
+    /// 
+    /// # Error Handling
+    /// - Duplicate top-level blocks are rejected
+    /// - Malformed syntax generates detailed diagnostics
+    /// - Memory is properly cleaned up on failure
     fn parseDocument(self: *Parser) ParseError!ast.Document {
         var nodes: std.ArrayList(ast.Node) = .empty;
         var script: ?ast.ScriptBlock = null;
         var style: ?ast.StyleBlock = null;
         var imports: std.ArrayList(ast.Import) = .empty;
         errdefer {
+            // Clean up on error to prevent memory leaks
             for (nodes.items) |*node| {
                 node.deinit(self.allocator);
             }
@@ -38,9 +116,12 @@ const Parser = struct {
             imports.deinit(self.allocator);
         }
 
+        // Parse top-level content until EOF
         while (true) {
             self.skipWhitespace();
             if (self.eof()) break;
+            
+            // Handle top-level blocks first (must appear before markup)
             if (self.startsWithTopLevelTag("import")) {
                 try imports.append(self.allocator, try self.parseImportBlock());
                 continue;
@@ -55,8 +136,10 @@ const Parser = struct {
                 style = try self.parseStyleBlock();
                 continue;
             }
+            
+            // Parse regular markup elements
             const node = try self.parseNode();
-            if (isIgnorableText(node)) continue;
+            if (isIgnorableText(node)) continue; // Skip whitespace-only text
             try nodes.append(self.allocator, node);
         }
 
@@ -68,6 +151,10 @@ const Parser = struct {
         };
     }
 
+    /// Parse a single node (element or text)
+    /// 
+    /// This is the main dispatch method that decides whether to parse an element
+    /// (starts with '<') or text content based on the next character.
     fn parseNode(self: *Parser) ParseError!ast.Node {
         if (self.peek() == '<') {
             return self.parseElement();
@@ -75,6 +162,17 @@ const Parser = struct {
         return self.parseText();
     }
 
+    /// Parse an HTML-like element with attributes and children
+    /// 
+    /// Handles both regular elements with children and self-closing elements.
+    /// Validates proper tag matching and attribute syntax.
+    /// 
+    /// # Grammar
+    /// element ::= '<' name attributes '>' children '</' name '>'
+    ///           | '<' name attributes '/>'
+    /// 
+    /// # Returns
+    /// Complete AST element with parsed attributes and children
     fn parseElement(self: *Parser) ParseError!ast.Node {
         try self.expectChar('<', "expected '<'");
         if (self.eof()) return self.fail("unexpected end of input after '<'");
@@ -84,9 +182,11 @@ const Parser = struct {
         var attributes: std.ArrayList(ast.Attribute) = .empty;
         errdefer attributes.deinit(self.allocator);
 
+        // Parse attributes until closing bracket
         while (true) {
             self.skipWhitespace();
             if (self.startsWith("/>")) {
+                // Self-closing element
                 self.index += 2;
                 return .{ .element = .{
                     .name = name,
@@ -95,7 +195,7 @@ const Parser = struct {
                     .self_closing = true,
                 } };
             }
-            if (self.consumeChar('>')) break;
+            if (self.consumeChar('>')) break; // Start of children
 
             const attribute_name = try self.parseIdentifier("expected attribute name");
             self.skipWhitespace();
@@ -108,6 +208,7 @@ const Parser = struct {
             });
         }
 
+        // Parse children until closing tag
         var children: std.ArrayList(ast.Node) = .empty;
         errdefer {
             for (children.items) |*child| {
@@ -119,6 +220,7 @@ const Parser = struct {
         while (true) {
             self.skipWhitespace();
             if (self.startsWith("</")) {
+                // Closing tag found
                 self.index += 2;
                 const closing_name = try self.parseIdentifier("expected closing tag name");
                 if (!std.mem.eql(u8, closing_name, name)) {
@@ -131,7 +233,7 @@ const Parser = struct {
             if (self.eof()) return self.fail("unterminated element");
 
             const child = try self.parseNode();
-            if (isIgnorableText(child)) continue;
+            if (isIgnorableText(child)) continue; // Skip whitespace-only text
             try children.append(self.allocator, child);
         }
 
@@ -143,6 +245,10 @@ const Parser = struct {
         } };
     }
 
+    /// Parse text content until the next '<' character
+    /// 
+    /// Text nodes include all characters up to (but not including) the next '<'.
+    /// This method does not perform any entity decoding or whitespace normalization.
     fn parseText(self: *Parser) ParseError!ast.Node {
         const start = self.index;
         while (!self.eof() and self.peek() != '<') {
